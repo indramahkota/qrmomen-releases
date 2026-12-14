@@ -76,19 +76,14 @@ QRMomen is built with Kotlin Multiplatform and Compose Multiplatform, running na
 
 | Platform | File | Minimum |
 | --- | --- | --- |
-| Android (APK) | [QRMomen-android.apk](https://github.com/indramahkota/qrmomen-releases/releases/latest/download/QRMomen-android.apk) | Android 10 |
 | Android (Google Play) | [QRMomen on Google Play](https://play.google.com/store/apps/details?id=com.qrmomen.app) | Android 10 |
-| iOS (unsigned IPA) | [QRMomen-ios-unsigned.ipa](https://github.com/indramahkota/qrmomen-releases/releases/latest/download/QRMomen-ios-unsigned.ipa) | iOS 18.5+ (sideloading) |
 | macOS (Apple silicon) | [QRMomen-macos-arm64.dmg](https://github.com/indramahkota/qrmomen-releases/releases/latest/download/QRMomen-macos-arm64.dmg) | macOS 12+ |
 | Windows | [QRMomen-windows-x64.msi](https://github.com/indramahkota/qrmomen-releases/releases/latest/download/QRMomen-windows-x64.msi), [QRMomen-windows-x64.zip](https://github.com/indramahkota/qrmomen-releases/releases/latest/download/QRMomen-windows-x64.zip) (portable) | Windows 10+ x64 |
 | Linux (Debian, Ubuntu) | [qrmomen-linux-amd64.deb](https://github.com/indramahkota/qrmomen-releases/releases/latest/download/qrmomen-linux-amd64.deb) | Ubuntu 25.04+, Debian 13+ (SDL3) |
 | Linux (Fedora) | [qrmomen-linux-x86_64.rpm](https://github.com/indramahkota/qrmomen-releases/releases/latest/download/qrmomen-linux-x86_64.rpm) | Fedora 42+ (SDL3) |
 
-> **Note:** The APK and the Google Play build use different signing keys and cannot update each other.
-
 ## Installation Notes
 
-- **iOS:** the `.ipa` is unsigned and must be signed with your own Apple ID (for example via AltStore or Sideloadly) before installing.
 - **macOS:** first launch with `Control-click` → `Open`.
 - **Windows:** the MSI installs per user. The zip is portable: extract and open `QRMomen.exe`.
 - **Camera:** photos, videos and QR scanning on every platform. Linux records, plays and compresses video with GStreamer 1.x and an H.264 encoder (`x264enc`, `openh264enc` or `avenc_h264`), which the packages recommend.
@@ -128,11 +123,3 @@ D0DD3A61D36054A4414C7B77EE12F2B039B68EBD977620771DEC2368F071A61C
 ```
 
 SHA-1 thumbprint: `8CA21695E039398AF1DA2F5BAB4E322309B5D331` (`Get-AuthenticodeSignature`).
-
-Android APK, `CN=Snappycle, O=Snappycle.io`, SHA-256:
-
-```text
-4a91d3c31502e2776966e9652df42f48c738e44204484f007b57b40a79bb3225
-```
-
-Check: `apksigner verify --print-certs QRMomen-android.apk`.

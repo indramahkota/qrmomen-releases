@@ -231,6 +231,7 @@ jobs:
 
   android:
     name: Android
+    if: inputs.play_track != 'none'
     runs-on: ubuntu-24.04
     environment: release
     env:
@@ -238,6 +239,7 @@ jobs:
       RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
       RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
       RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+      ANDROID_PLAY_LICENSE_KEY: ${{ secrets.ANDROID_PLAY_LICENSE_KEY }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -274,15 +276,7 @@ jobs:
       - name: Build
         run: scripts/android-release.sh
 
-      - uses: actions/upload-artifact@v7
-        with:
-          retention-days: 30
-          name: android
-          path: build/release-artifacts/QRMomen-android.apk*
-          if-no-files-found: error
-
       - name: Encrypt App Bundle
-        if: inputs.play_track != 'none'
         env:
           AAB_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
         run: |
@@ -293,72 +287,10 @@ jobs:
           rm -f build/release-artifacts/QRMomen-android.aab build/release-artifacts/QRMomen-android.aab.sha256
 
       - uses: actions/upload-artifact@v7
-        if: inputs.play_track != 'none'
         with:
           retention-days: 1
           name: android-aab
           path: build/release-artifacts/QRMomen-android.aab.enc
-          if-no-files-found: error
-
-  ios:
-    name: iOS
-    runs-on: macos-15
-    env:
-      IOS_CERTIFICATE_P12: ${{ secrets.IOS_CERTIFICATE_P12 }}
-      IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-      IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
-      IOS_EXPORT_OPTIONS_PLIST: ${{ secrets.IOS_EXPORT_OPTIONS_PLIST }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          repository: indramahkota/qrmomen
-          ref: ${{ inputs.source_ref }}
-          token: ${{ secrets.SOURCE_REPO_TOKEN }}
-          persist-credentials: false
-
-      - name: kmp-core beside the source
-        shell: bash
-        env:
-          TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
-          REF: ${{ inputs.core_ref }}
-        run: |
-          git clone --quiet --depth 1 --branch "$REF" "https://x-access-token:${TOKEN}@github.com/indramahkota/kmp-core.git" ../kmp-core
-          git -C ../kmp-core remote remove origin
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "25"
-
-      - uses: dtolnay/rust-toolchain@1.96.0
-        with:
-          targets: aarch64-apple-ios, aarch64-apple-ios-sim
-
-      - uses: gradle/actions/setup-gradle@v6
-
-      - name: iOS signing
-        if: env.IOS_CERTIFICATE_P12 != ''
-        run: |
-          echo "$IOS_CERTIFICATE_P12" | base64 --decode > certificate.p12
-          security create-keychain -p ci build.keychain
-          security default-keychain -s build.keychain
-          security unlock-keychain -p ci build.keychain
-          security import certificate.p12 -k build.keychain -P "$IOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k ci build.keychain
-          rm certificate.p12
-          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          echo "$IOS_PROVISIONING_PROFILE" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/qrmomen.mobileprovision"
-          echo "$IOS_EXPORT_OPTIONS_PLIST" | base64 --decode > "$RUNNER_TEMP/ExportOptions.plist"
-          echo "IOS_EXPORT_OPTIONS=$RUNNER_TEMP/ExportOptions.plist" >> "$GITHUB_ENV"
-
-      - name: Build
-        run: scripts/ios-release.sh
-
-      - uses: actions/upload-artifact@v7
-        with:
-          retention-days: 30
-          name: ios
-          path: build/release-artifacts/*
           if-no-files-found: error
 
   play:
@@ -407,7 +339,7 @@ jobs:
 
   release:
     if: inputs.publish
-    needs: [macos, linux, windows, android, ios]
+    needs: [macos, linux, windows]
     runs-on: ubuntu-24.04
     environment: release
     steps:
@@ -418,8 +350,8 @@ jobs:
       - name: Installers
         run: |
           mkdir artifacts
-          find downloads -mindepth 2 -type f \( -name '*.apk' -o -name '*.dmg' -o -name '*.msi' -o -name '*.zip' \
-            -o -name '*.deb' -o -name '*.rpm' -o -name '*-unsigned.ipa' \) ! -path 'downloads/windows-executable/*' \
+          find downloads -mindepth 2 -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.zip' \
+            -o -name '*.deb' -o -name '*.rpm' \) ! -path 'downloads/windows-executable/*' \
             -exec sh -c 'cp "$1" "$1.sha256" artifacts/' _ {} \;
           cat artifacts/*.sha256 > artifacts/SHA256SUMS
 
@@ -442,13 +374,11 @@ jobs:
       - uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            artifacts/*.apk
             artifacts/*.dmg
             artifacts/*.msi
             artifacts/*.zip
             artifacts/*.deb
             artifacts/*.rpm
-            artifacts/*-unsigned.ipa
 
       - name: Publish
         env:
@@ -456,4 +386,4 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           gh release create "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --target main --title "QRMomen $TAG" \
-            --notes "QRMomen for Android, iOS (unsigned IPA), macOS, Windows and Linux. Verify a download with: gh attestation verify <file> -R indramahkota/qrmomen-releases"
+            --notes "QRMomen desktop installers for macOS, Windows and Linux. Verify a download with: gh attestation verify <file> -R indramahkota/qrmomen-releases"

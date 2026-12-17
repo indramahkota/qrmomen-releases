@@ -1,4 +1,3 @@
-# Syncs Google Play store listing text and graphical assets via indramahkota/qrmomen.
 name: Google Play listing
 
 on:

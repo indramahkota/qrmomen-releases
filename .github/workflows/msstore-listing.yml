@@ -1,0 +1,63 @@
+name: Microsoft Store listing
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Branch, tag or commit of qrmomen
+        required: true
+        default: main
+      update_metadata:
+        description: Update localized title, descriptions, features, search terms and release notes
+        type: boolean
+        default: true
+      update_images:
+        description: Update store logo and promotional hero artwork
+        type: boolean
+        default: true
+      update_screenshots:
+        description: Update localized Windows desktop screenshots
+        type: boolean
+        default: true
+      submit_for_certification:
+        description: Submit listing changes for Microsoft Store certification instead of saving draft
+        type: boolean
+        default: false
+      dry_run:
+        description: Validate local Microsoft Store assets without calling Partner Center API
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  listing:
+    name: Sync Microsoft Store listing
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: indramahkota/qrmomen
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          persist-credentials: false
+          path: qrmomen-source
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Sync listing to Microsoft Store
+        env:
+          MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          MSSTORE_PRODUCT_ID: ${{ secrets.MSSTORE_PRODUCT_ID }}
+          UPDATE_METADATA: ${{ inputs.update_metadata }}
+          UPDATE_IMAGES: ${{ inputs.update_images }}
+          UPDATE_SCREENSHOTS: ${{ inputs.update_screenshots }}
+          SUBMIT_FOR_CERTIFICATION: ${{ inputs.submit_for_certification }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: bash qrmomen-source/scripts/msstore-listing.sh

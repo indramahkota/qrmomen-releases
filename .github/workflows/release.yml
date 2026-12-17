@@ -1,4 +1,4 @@
-# Builds the QRMomen installers and publishes them as a release.
+# Builds QRMomen installers, encrypts unpublished desktop builds, and publishes Android and Windows to their stores.
 name: Release
 
 on:
@@ -12,28 +12,25 @@ on:
         description: Branch or tag of kmp-core
         required: true
         default: main
-      tag:
-        description: Release tag in this repository, such as v1.32.0
-        required: true
-      publish:
-        description: Publish the release (off builds only)
-        type: boolean
-        default: true
       play_track:
         description: Google Play testing track for the App Bundle draft
         type: choice
         default: none
         options: [none, internal, alpha, beta]
+      msstore_action:
+        description: Microsoft Store submission action for the MSIX package
+        type: choice
+        default: none
+        options: [none, draft, submit]
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   macos:
     name: Desktop macOS arm64
     runs-on: macos-15
+    environment: release
     env:
       MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
       MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -81,17 +78,51 @@ jobs:
       - name: Package
         run: scripts/desktop-native-installers.sh macos
 
+      - name: Encrypt macOS artifacts
+        shell: bash
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_PASSPHRASE"
+          OPENSSL_BIN=""
+          for candidate in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
+            if [ -x "$candidate" ]; then
+              OPENSSL_BIN="$candidate"
+              break
+            fi
+          done
+          if [ -z "$OPENSSL_BIN" ]; then
+            if openssl enc -help 2>&1 | grep -q -- '-pbkdf2'; then
+              OPENSSL_BIN="$(command -v openssl)"
+            else
+              brew install openssl@3
+              OPENSSL_BIN="$(brew --prefix openssl@3)/bin/openssl"
+            fi
+          fi
+          shopt -s nullglob
+          files=(build/release-artifacts/*)
+          test "${#files[@]}" -gt 0
+          for file in "${files[@]}"; do
+            [ -f "$file" ] || continue
+            printf '%s' "$ARTIFACT_PASSPHRASE" | "$OPENSSL_BIN" enc -aes-256-cbc -pbkdf2 -salt -pass stdin \
+              -in "$file" \
+              -out "${file}.enc"
+            rm -f "$file"
+          done
+
       - uses: actions/upload-artifact@v7
         with:
-          retention-days: 30
+          retention-days: 7
           name: desktop-macos-arm64
-          path: build/release-artifacts/*
+          path: build/release-artifacts/*.enc
           if-no-files-found: error
 
   linux:
     name: Desktop ${{ matrix.name }}
     runs-on: ubuntu-24.04
     container: ubuntu:26.04
+    environment: release
     strategy:
       fail-fast: false
       matrix:
@@ -104,7 +135,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl git unzip zip build-essential libsdl3-dev libsqlite3-dev \
-            libfontconfig-dev libfreetype-dev libpng-dev debhelper rpm \
+            libfontconfig-dev libfreetype-dev libpng-dev debhelper rpm openssl \
             libdbus-1-dev pkg-config binutils-mingw-w64-x86-64 gcc-mingw-w64-x86-64
 
       - uses: actions/checkout@v6
@@ -136,31 +167,46 @@ jobs:
         shell: bash
         run: scripts/desktop-native-installers.sh ${{ matrix.target }}
 
+      - name: Encrypt Linux artifacts
+        if: matrix.artifact != ''
+        shell: bash
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_PASSPHRASE"
+          shopt -s nullglob
+          files=(build/release-artifacts/*)
+          test "${#files[@]}" -gt 0
+          for file in "${files[@]}"; do
+            [ -f "$file" ] || continue
+            printf '%s' "$ARTIFACT_PASSPHRASE" | openssl enc -aes-256-cbc -pbkdf2 -salt -pass stdin \
+              -in "$file" \
+              -out "${file}.enc"
+            rm -f "$file"
+          done
+
       - if: matrix.artifact != ''
         uses: actions/upload-artifact@v7
         with:
-          retention-days: 30
+          retention-days: 7
           name: ${{ matrix.artifact }}
-          path: build/release-artifacts/*
+          path: build/release-artifacts/*.enc
           if-no-files-found: error
 
-      - name: Windows executable for the MSI job
+      - name: Windows executable for the MSIX job
         if: matrix.target == 'windows-bin'
         uses: actions/upload-artifact@v7
         with:
-          retention-days: 30
+          retention-days: 1
           name: windows-executable
           path: app/desktop-native/build/bin/mingwX64/releaseExecutable/
           if-no-files-found: error
 
   windows:
-    name: Desktop Windows x64
-    env:
-      WINDOWS_CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
-      WINDOWS_CODESIGN_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
+    name: Desktop Windows x64 (MSIX)
     needs: linux
     runs-on: windows-2025
-    environment: ${{ inputs.publish && 'release' || '' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -174,60 +220,59 @@ jobs:
           name: windows-executable
           path: app/desktop-native/build/bin/mingwX64/releaseExecutable
 
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: "8.0.x"
-
-      - name: Signing tool
-        if: env.WINDOWS_CODESIGN_PFX_BASE64 != ''
-        shell: pwsh
-        run: |
-          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\codesign.pfx", [Convert]::FromBase64String($env:WINDOWS_CODESIGN_PFX_BASE64))
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
-
-      - name: Sign the executable
-        if: env.WINDOWS_CODESIGN_PFX_BASE64 != ''
-        shell: pwsh
-        run: |
-          & $env:SIGNTOOL sign /f "$env:RUNNER_TEMP\codesign.pfx" /p $env:WINDOWS_CODESIGN_PASSWORD /fd SHA256 `
-            /tr http://timestamp.digicert.com /td SHA256 /d QRMomen app\desktop-native\build\bin\mingwX64\releaseExecutable\desktop-native.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: MSI
+      - name: MSIX
         shell: bash
-        run: scripts/desktop-native-installers.sh windows
-
-      - name: Sign the MSI
-        if: env.WINDOWS_CODESIGN_PFX_BASE64 != ''
-        shell: pwsh
-        run: |
-          & $env:SIGNTOOL sign /f "$env:RUNNER_TEMP\codesign.pfx" /p $env:WINDOWS_CODESIGN_PASSWORD /fd SHA256 `
-            /tr http://timestamp.digicert.com /td SHA256 /d QRMomen build\release-artifacts\QRMomen-windows-x64.msi
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Remove-Item "$env:RUNNER_TEMP\codesign.pfx"
-
-      - name: Portable zip
-        shell: pwsh
-        run: |
-          $stage = "build\native-installers\zip\QRMomen"
-          New-Item -ItemType Directory -Force $stage | Out-Null
-          Copy-Item -Recurse app\desktop-native\build\bin\mingwX64\releaseExecutable\* $stage
-          Rename-Item "$stage\desktop-native.exe" QRMomen.exe
-          Compress-Archive -Path $stage -DestinationPath build\release-artifacts\QRMomen-windows-x64.zip -Force
-
-      - name: Checksums
-        shell: bash
-        run: |
-          cd build/release-artifacts
-          for f in QRMomen-windows-x64.msi QRMomen-windows-x64.zip; do sha256sum "$f" > "$f.sha256"; done
+        run: scripts/desktop-native-installers.sh windows-msix
 
       - uses: actions/upload-artifact@v7
         with:
           retention-days: 30
-          name: desktop-windows-x64
-          path: build/release-artifacts/*
+          name: windows-msix
+          path: build/release-artifacts/QRMomen-windows-x64.msix*
           if-no-files-found: error
+
+  msstore:
+    name: Microsoft Store
+    if: inputs.msstore_action != 'none'
+    needs: windows
+    runs-on: windows-2025
+    environment: release
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-msix
+          path: windows
+
+      - uses: microsoft/microsoft-store-apppublisher@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0
+
+      - name: Configure Microsoft Store CLI
+        shell: pwsh
+        env:
+          MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          MSSTORE_SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+          MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+        run: |
+          msstore reconfigure `
+            --tenantId $env:MSSTORE_TENANT_ID `
+            --sellerId $env:MSSTORE_SELLER_ID `
+            --clientId $env:MSSTORE_CLIENT_ID `
+            --clientSecret $env:MSSTORE_CLIENT_SECRET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish MSIX
+        shell: pwsh
+        env:
+          MSSTORE_PRODUCT_ID: ${{ secrets.MSSTORE_PRODUCT_ID }}
+          MSSTORE_ACTION: ${{ inputs.msstore_action }}
+        run: |
+          $msix = (Resolve-Path "windows\QRMomen-windows-x64.msix").Path
+          if ($env:MSSTORE_ACTION -eq "draft") {
+            msstore publish $msix -id $env:MSSTORE_PRODUCT_ID --noCommit
+          } else {
+            msstore publish $msix -id $env:MSSTORE_PRODUCT_ID
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   android:
     name: Android
@@ -336,54 +381,3 @@ jobs:
           status: draft
           releaseName: ${{ steps.whatsnew.outputs.release_name }}
           whatsNewDirectory: whatsnew
-
-  release:
-    if: inputs.publish
-    needs: [macos, linux, windows]
-    runs-on: ubuntu-24.04
-    environment: release
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: downloads
-
-      - name: Installers
-        run: |
-          mkdir artifacts
-          find downloads -mindepth 2 -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.zip' \
-            -o -name '*.deb' -o -name '*.rpm' \) ! -path 'downloads/windows-executable/*' \
-            -exec sh -c 'cp "$1" "$1.sha256" artifacts/' _ {} \;
-          cat artifacts/*.sha256 > artifacts/SHA256SUMS
-
-      # SHA256SUMS.asc: signed by the QRMomen Release Signing key
-      # (81D7 08D0 0646 F5F4 5E25 97BF BB16 9B8B DC7C 8F32).
-      - name: Sign SHA256SUMS
-        env:
-          GPG_PRIVATE_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
-        run: |
-          export GNUPGHOME="$(mktemp -d)"
-          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
-          printf '%s' "$GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
-            --armor --detach-sign --output artifacts/SHA256SUMS.asc artifacts/SHA256SUMS
-          gpg --batch --verify artifacts/SHA256SUMS.asc artifacts/SHA256SUMS
-          rm -rf "$GNUPGHOME"
-          ls -l artifacts
-
-      # Verify: gh attestation verify <file> -R indramahkota/qrmomen-releases
-      - uses: actions/attest-build-provenance@v4
-        with:
-          subject-path: |
-            artifacts/*.dmg
-            artifacts/*.msi
-            artifacts/*.zip
-            artifacts/*.deb
-            artifacts/*.rpm
-
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          gh release create "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --target main --title "QRMomen $TAG" \
-            --notes "QRMomen desktop installers for macOS, Windows and Linux. Verify a download with: gh attestation verify <file> -R indramahkota/qrmomen-releases"

@@ -1,0 +1,395 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Branch, tag or commit of qrmomen
+        required: true
+        default: main
+      core_ref:
+        description: Branch, tag or commit of kmp-core
+        required: true
+        default: main
+      play_track:
+        description: Google Play testing track for the App Bundle draft
+        type: choice
+        default: none
+        options: [none, internal, alpha, beta]
+      msstore_action:
+        description: Microsoft Store submission action for the MSIX package
+        type: choice
+        default: none
+        options: [none, draft, submit]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Desktop macOS arm64
+    runs-on: macos-15
+    environment: release
+    env:
+      MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+      MACOS_NOTARIZATION_APPLE_ID: ${{ secrets.MACOS_NOTARIZATION_APPLE_ID }}
+      MACOS_NOTARIZATION_PASSWORD: ${{ secrets.MACOS_NOTARIZATION_PASSWORD }}
+      MACOS_NOTARIZATION_TEAM_ID: ${{ secrets.MACOS_NOTARIZATION_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: indramahkota/qrmomen
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          persist-credentials: false
+
+      - name: kmp-core beside the source
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+          REF: ${{ inputs.core_ref }}
+        run: scripts/release-ci.sh clone-kmp-core
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: dtolnay/rust-toolchain@1.96.0
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: macOS signing certificate
+        if: env.MACOS_CERTIFICATE_P12 != ''
+        shell: bash
+        run: scripts/release-ci.sh setup-apple-signing macos
+
+      - name: Package
+        shell: bash
+        run: scripts/desktop-native-installers.sh macos
+
+      - name: Encrypt macOS artifacts
+        shell: bash
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: scripts/release-ci.sh encrypt-artifacts build/release-artifacts
+
+      - uses: actions/upload-artifact@v7
+        with:
+          retention-days: 7
+          name: desktop-macos-arm64
+          path: build/release-artifacts/*.enc
+          if-no-files-found: error
+
+  linux:
+    name: Desktop ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    environment: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x64, target: linux, artifact: desktop-linux-x64 }
+          - { name: Windows x64 executable, target: windows-bin, artifact: '' }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: indramahkota/qrmomen
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          persist-credentials: false
+
+      - name: Build tools
+        shell: bash
+        run: scripts/release-ci.sh install-linux-deps
+
+      - name: kmp-core beside the source
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+          REF: ${{ inputs.core_ref }}
+        run: scripts/release-ci.sh clone-kmp-core
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: dtolnay/rust-toolchain@1.96.0
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Package
+        shell: bash
+        run: scripts/desktop-native-installers.sh ${{ matrix.target }}
+
+      - name: Encrypt Linux artifacts
+        if: matrix.artifact != ''
+        shell: bash
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: scripts/release-ci.sh encrypt-artifacts build/release-artifacts
+
+      - if: matrix.artifact != ''
+        uses: actions/upload-artifact@v7
+        with:
+          retention-days: 7
+          name: ${{ matrix.artifact }}
+          path: build/release-artifacts/*.enc
+          if-no-files-found: error
+
+      - name: Encrypt Windows executable for the MSIX job
+        if: matrix.target == 'windows-bin'
+        shell: bash
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: scripts/release-ci.sh pack-encrypt-dir app/desktop-native/build/bin/mingwX64/releaseExecutable build/windows-executable.tar.gz.enc
+
+      - name: Windows executable for the MSIX job
+        if: matrix.target == 'windows-bin'
+        uses: actions/upload-artifact@v7
+        with:
+          retention-days: 1
+          name: windows-executable
+          path: build/windows-executable.tar.gz.enc
+          if-no-files-found: error
+
+  windows:
+    name: Desktop Windows x64 (MSIX)
+    needs: linux
+    runs-on: windows-2025
+    environment: release
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: indramahkota/qrmomen
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-executable
+          path: build/windows-executable-in
+
+      - name: Decrypt Windows executable
+        shell: bash
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: scripts/release-ci.sh decrypt-unpack-dir build/windows-executable-in/windows-executable.tar.gz.enc app/desktop-native/build/bin/mingwX64/releaseExecutable
+
+      - name: MSIX
+        shell: bash
+        run: scripts/desktop-native-installers.sh windows-msix
+
+      - name: Encrypt Windows MSIX artifacts
+        shell: bash
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: scripts/release-ci.sh encrypt-artifacts build/release-artifacts
+
+      - uses: actions/upload-artifact@v7
+        with:
+          retention-days: 30
+          name: windows-msix
+          path: build/release-artifacts/*.enc
+          if-no-files-found: error
+
+  msstore:
+    name: Microsoft Store
+    if: inputs.msstore_action != 'none'
+    needs: windows
+    runs-on: windows-2025
+    environment: release
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-msix
+          path: windows
+
+      - uses: actions/checkout@v6
+        with:
+          repository: indramahkota/qrmomen
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          persist-credentials: false
+          path: qrmomen-source
+
+      - name: Decrypt MSIX artifacts
+        shell: bash
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: qrmomen-source/scripts/release-ci.sh decrypt-artifacts windows
+
+      - uses: microsoft/microsoft-store-apppublisher@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0
+
+      - name: Configure Microsoft Store CLI
+        shell: pwsh
+        env:
+          MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+          MSSTORE_SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+          MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+        run: qrmomen-source/scripts/msstore-publish.ps1 -Mode configure
+
+      - name: Publish MSIX
+        shell: pwsh
+        env:
+          MSSTORE_PRODUCT_ID: ${{ secrets.MSSTORE_PRODUCT_ID }}
+          MSSTORE_ACTION: ${{ inputs.msstore_action }}
+        run: qrmomen-source/scripts/msstore-publish.ps1 -Mode publish -PackageDir windows
+
+  android:
+    name: Android
+    if: inputs.play_track != 'none'
+    runs-on: ubuntu-24.04
+    environment: release
+    env:
+      ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+      RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+      RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+      RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+      ANDROID_PLAY_LICENSE_KEY: ${{ secrets.ANDROID_PLAY_LICENSE_KEY }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: indramahkota/qrmomen
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          persist-credentials: false
+
+      - name: kmp-core beside the source
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+          REF: ${{ inputs.core_ref }}
+        run: scripts/release-ci.sh clone-kmp-core
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Release keystore
+        shell: bash
+        run: scripts/release-ci.sh setup-android-keystore
+
+      - name: Build
+        shell: bash
+        run: scripts/android-release.sh
+
+      - name: Encrypt App Bundle
+        shell: bash
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: scripts/release-ci.sh encrypt-artifacts build/release-artifacts
+
+      - uses: actions/upload-artifact@v7
+        with:
+          retention-days: 1
+          name: android-aab
+          path: build/release-artifacts/QRMomen-android.aab.enc
+          if-no-files-found: error
+
+  play:
+    name: Google Play
+    if: inputs.play_track != 'none'
+    needs: android
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-aab
+          path: android
+
+      - uses: actions/checkout@v6
+        with:
+          repository: indramahkota/qrmomen
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          persist-credentials: false
+          path: qrmomen-source
+
+      - name: Stage release notes
+        id: whatsnew
+        shell: bash
+        run: qrmomen-source/scripts/play-whatsnew.sh whatsnew
+
+      - name: Decrypt App Bundle
+        shell: bash
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: qrmomen-source/scripts/release-ci.sh decrypt-artifacts android/QRMomen-android.aab.enc
+
+      - uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.qrmomen.app
+          releaseFiles: android/QRMomen-android.aab
+          tracks: ${{ inputs.play_track }}
+          status: draft
+          releaseName: ${{ steps.whatsnew.outputs.release_name }}
+          whatsNewDirectory: whatsnew
+
+  ios:
+    name: iOS
+    runs-on: macos-15
+    environment: release
+    env:
+      IOS_CERTIFICATE_P12: ${{ secrets.IOS_CERTIFICATE_P12 }}
+      IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+      IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+      IOS_EXPORT_OPTIONS_PLIST: ${{ secrets.IOS_EXPORT_OPTIONS_PLIST }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: indramahkota/qrmomen
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          persist-credentials: false
+
+      - name: kmp-core beside the source
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+          REF: ${{ inputs.core_ref }}
+        run: scripts/release-ci.sh clone-kmp-core
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: iOS signing
+        if: env.IOS_CERTIFICATE_P12 != ''
+        shell: bash
+        run: scripts/release-ci.sh setup-apple-signing ios
+
+      - name: Build
+        shell: bash
+        run: scripts/ios-release.sh
+
+      - name: Encrypt iOS artifacts
+        shell: bash
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: scripts/release-ci.sh encrypt-artifacts build/release-artifacts
+
+      - uses: actions/upload-artifact@v7
+        with:
+          retention-days: 7
+          name: ios
+          path: build/release-artifacts/*.enc
+          if-no-files-found: error

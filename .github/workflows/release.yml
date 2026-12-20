@@ -17,10 +17,10 @@ on:
         default: none
         options: [none, internal, alpha, beta]
       msstore_action:
-        description: Microsoft Store submission action for the MSIX package
+        description: Microsoft Store submission action for the MSIX package (manual commits with Manual publish mode)
         type: choice
         default: none
-        options: [none, draft, submit]
+        options: [none, manual, submit, draft]
 
 permissions:
   contents: read
@@ -210,13 +210,14 @@ jobs:
           ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
         run: qrmomen-source/scripts/release-ci.sh decrypt-artifacts windows
 
-      - uses: microsoft/microsoft-store-apppublisher@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
-      - name: Configure Microsoft Store CLI
+      - name: Validate Microsoft Store configuration
         shell: pwsh
         env:
           MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
-          MSSTORE_SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
           MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
           MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
         run: qrmomen-source/scripts/msstore-publish.ps1 -Mode configure

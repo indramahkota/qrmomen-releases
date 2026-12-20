@@ -190,6 +190,11 @@ jobs:
     needs: windows
     runs-on: windows-2025
     environment: release
+    env:
+      MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+      MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+      MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+      MSSTORE_PRODUCT_ID: ${{ secrets.MSSTORE_PRODUCT_ID }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -216,16 +221,11 @@ jobs:
 
       - name: Validate Microsoft Store configuration
         shell: pwsh
-        env:
-          MSSTORE_TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
-          MSSTORE_CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
-          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
         run: qrmomen-source/scripts/msstore-publish.ps1 -Mode configure
 
       - name: Publish MSIX
         shell: pwsh
         env:
-          MSSTORE_PRODUCT_ID: ${{ secrets.MSSTORE_PRODUCT_ID }}
           MSSTORE_ACTION: ${{ inputs.msstore_action }}
         run: qrmomen-source/scripts/msstore-publish.ps1 -Mode publish -PackageDir windows
 

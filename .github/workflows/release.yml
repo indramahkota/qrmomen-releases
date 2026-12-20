@@ -84,16 +84,10 @@ jobs:
           if-no-files-found: error
 
   linux:
-    name: Desktop ${{ matrix.name }}
+    name: Desktop Linux x64
     runs-on: ubuntu-24.04
     container: ubuntu:26.04
     environment: release
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: Linux x64, target: linux, artifact: desktop-linux-x64 }
-          - { name: Windows x64 executable, target: windows-bin, artifact: '' }
     steps:
       - uses: actions/checkout@v6
         with:
@@ -124,42 +118,23 @@ jobs:
 
       - name: Package
         shell: bash
-        run: scripts/desktop-native-installers.sh ${{ matrix.target }}
+        run: scripts/desktop-native-installers.sh linux
 
       - name: Encrypt Linux artifacts
-        if: matrix.artifact != ''
         shell: bash
         env:
           ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
         run: scripts/release-ci.sh encrypt-artifacts build/release-artifacts
 
-      - if: matrix.artifact != ''
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
           retention-days: 7
-          name: ${{ matrix.artifact }}
+          name: desktop-linux-x64
           path: build/release-artifacts/*.enc
-          if-no-files-found: error
-
-      - name: Encrypt Windows executable for the MSIX job
-        if: matrix.target == 'windows-bin'
-        shell: bash
-        env:
-          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
-        run: scripts/release-ci.sh pack-encrypt-dir app/desktop-native/build/bin/mingwX64/releaseExecutable build/windows-executable.tar.gz.enc
-
-      - name: Windows executable for the MSIX job
-        if: matrix.target == 'windows-bin'
-        uses: actions/upload-artifact@v7
-        with:
-          retention-days: 1
-          name: windows-executable
-          path: build/windows-executable.tar.gz.enc
           if-no-files-found: error
 
   windows:
     name: Desktop Windows x64 (MSIX)
-    needs: linux
     runs-on: windows-2025
     environment: release
     steps:
@@ -170,16 +145,27 @@ jobs:
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@v8
-        with:
-          name: windows-executable
-          path: build/windows-executable-in
-
-      - name: Decrypt Windows executable
+      - name: kmp-core beside the source
         shell: bash
         env:
-          ARTIFACT_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
-        run: scripts/release-ci.sh decrypt-unpack-dir build/windows-executable-in/windows-executable.tar.gz.enc app/desktop-native/build/bin/mingwX64/releaseExecutable
+          TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+          REF: ${{ inputs.core_ref }}
+        run: scripts/release-ci.sh clone-kmp-core
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Package Windows executable
+        shell: bash
+        run: scripts/desktop-native-installers.sh windows-bin
 
       - name: MSIX
         shell: bash

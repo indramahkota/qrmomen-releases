@@ -98,7 +98,9 @@ jobs:
 
       - name: Build tools
         shell: bash
-        run: scripts/release-ci.sh install-linux-deps
+        run: |
+          scripts/release-ci.sh install-linux-deps
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake nasm
 
       - name: kmp-core beside the source
         shell: bash
@@ -137,6 +139,8 @@ jobs:
     name: Desktop Windows x64 (MSIX)
     runs-on: windows-2025
     environment: release
+    env:
+      CMAKE_GENERATOR: Ninja
     steps:
       - uses: actions/checkout@v6
         with:
@@ -160,6 +164,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.96.0
         with:
           targets: x86_64-pc-windows-gnu
+
+      - name: NASM
+        shell: pwsh
+        run: |
+          choco install nasm --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:ProgramFiles\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       - uses: gradle/actions/setup-gradle@v6
 
@@ -259,6 +270,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
+
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+
+      - name: NASM
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm
 
       - uses: gradle/actions/setup-gradle@v6
 
